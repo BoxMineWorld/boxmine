@@ -1,3 +1,4 @@
+
 name: Production Release
 
 on:
@@ -6,15 +7,15 @@ on:
       - 'v*'
 
 permissions:
-  id-token: write
   contents: write
+  id-token: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
       contents: write
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -25,7 +26,8 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: '24'
-          registry-url: "https://registry.npmjs.org"
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -45,10 +47,8 @@ jobs:
           if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
             echo "::notice::Skipping $NAME@$VERSION (already published on npm)"
           else
-            npm publish --provenance --access public
+            npm publish --access public
           fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Generate Changelog
         run: bunx changelogithub@15.0.4
