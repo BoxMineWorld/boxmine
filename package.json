@@ -20,6 +20,7 @@
   "scripts": {
     "build": "bun -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm && tsc -p tsconfig.build.json",
     "test": "bun test",
+    "release:pkg": "npm publish --provenance --access public",
     "generate": "bun scripts/generate.ts",
     "prepublishOnly": "bun run test && bun run build",
     "bump": "bumpp"
