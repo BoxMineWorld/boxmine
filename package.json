@@ -21,7 +21,8 @@
     "build": "bun -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm && tsc -p tsconfig.build.json",
     "test": "bun test",
     "generate": "bun scripts/generate.ts",
-    "prepublishOnly": "bun run test && bun run build"
+    "prepublishOnly": "bun run test && bun run build",
+    "bump": "bumpp"
   },
   "keywords": [
     "boxmine",
@@ -34,8 +35,9 @@
   "license": "MIT",
   "homepage": "https://docs.boxmineworld.com/docs/api/libreria",
   "devDependencies": {
-    "typescript": "6.0.2",
-    "@types/bun": "latest"
+    "@types/bun": "latest",
+    "bumpp": "12.3.0",
+    "typescript": "6.0.2"
   },
   "publishConfig": {
     "access": "public"
