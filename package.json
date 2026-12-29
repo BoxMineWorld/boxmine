@@ -1,0 +1,44 @@
+{
+  "name": "boxmine",
+  "version": "1.1.0",
+  "description": "Official library of the BoxMine World API: your account, servers, MVPS and chat bots",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "bun -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && bun build src/index.ts --outdir dist --target node --format esm && tsc -p tsconfig.build.json",
+    "test": "bun test",
+    "generate": "bun scripts/generate.ts",
+    "prepublishOnly": "bun run test && bun run build"
+  },
+  "keywords": [
+    "boxmine",
+    "api",
+    "minecraft",
+    "hosting",
+    "bot"
+  ],
+  "author": "Vicemi",
+  "license": "MIT",
+  "homepage": "https://docs.boxmineworld.com/docs/api/libreria",
+  "devDependencies": {
+    "typescript": "6.0.2",
+    "@types/bun": "latest"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "private": true
+}
