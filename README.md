@@ -46,7 +46,9 @@ Las descargas (`files.download`, `backups.download`) devuelven `{ filename, cont
 
 ## Bots de chat
 
-El token (`bmb_…`) se genera en la web, en la ficha del bot.
+El token (`bmb_…`) se genera en la web, en la ficha del bot. Solo necesitas ese token, no una clave API.
+
+El bot usa una sola conexión WebSocket (`/bot/v1/gateway`) para todo: por ella llegan los comandos y salen las respuestas. Si se corta, se conecta otra vez solo y no pierde ningún comando; si no hay conexión, las respuestas van por HTTP. No hay nada que configurar. Los comandos se registran solos cuando el bot se conecta; no hay que copiar ningún JSON a su página.
 
 ```js
 import { Bot } from "boxmine";
@@ -54,7 +56,18 @@ import { Bot } from "boxmine";
 const bot = new Bot({ token: process.env.BOXMINE_BOT_TOKEN });
 
 bot.command("ping", (ctx) => ctx.reply("pong"));
-bot.command("roll", (ctx) => ctx.reply(`${1 + Math.floor(Math.random() * ctx.options.sides)}`));
+
+bot.command(
+  "roll",
+  {
+    description: "Tira un dado",
+    options: [{ name: "caras", type: "integer", description: "Cuántas caras" }],
+  },
+  async (ctx) => {
+    const caras = Number(ctx.options.caras ?? 6);
+    return ctx.reply(`${1 + Math.floor(Math.random() * caras)} (d${caras})`);
+  },
+);
 
 bot.on("ready", (me) => console.log(`Listo: ${me.bot.name}`));
 bot.on("command", (ctx) => ctx.reply(`No conozco ${ctx.command}`)); // los que no tienen función propia
@@ -64,6 +77,8 @@ bot.on("reconnect", () => console.log("Conectado otra vez"));
 
 await bot.start();
 ```
+
+Los tipos de opción son `string`, `integer`, `boolean` y `user`; con `required: true` la opción es obligatoria. Mientras un comando se ejecuta, la gente ve que el bot trabaja en él hasta que responde con `ctx.reply`.
 
 Tras un corte, el bot recibe los comandos que se perdió, una sola vez. Los anteriores al arranque se ignoran. Además: `bot.me()`, `bot.groups()`, `bot.members(groupId)`, `bot.send(groupId, mensaje)`, `bot.deleteMessage(groupId, messageId)` y `bot.stop()`.
 
@@ -94,7 +109,9 @@ MIT. El diseño de la conexión en vivo sigue el del [cliente de Hedystia](https
 Official library of the BoxMine World API. Zero dependencies; Node.js 22.12+, Bun and Deno. `files.upload` takes base64 `content`, `files.write` plain text.
 
 - `new BoxMine({ apiKey })`: every route of the client API as `resource.method`, plus live `servers.console`, `servers.stats` and `servers.lines`.
-- `new Bot({ token })`: chat bots with `command()`, `on()` and `start()`.
+- `new Bot({ token })`: chat bots with `command()`, `on()`, `start()` and `stop()`. Only the bot token is needed, no API key. The bot uses one two-way WebSocket (`/bot/v1/gateway`) for everything: commands arrive and answers go out through it. If it is cut, it reconnects by itself and loses no command; if there is no connection, answers go by HTTP. Nothing to configure. Commands are registered by themselves when the bot connects; nobody copies JSON to the bot's page.
+- Commands: `bot.command("ping", (ctx) => ctx.reply("pong"))` and `bot.command("roll", { description: "Roll a die", options: [{ name: "caras", type: "integer", description: "How many sides" }] }, async (ctx) => { ... ctx.options.caras ... })`. Option types: `string`, `integer`, `boolean`, `user`; `required: true` makes an option required. While a command runs, people see that the bot is working on it until `ctx.reply`.
+- `on()` listens to `ready`, `command`, `error`, `disconnect` and `reconnect`.
 - Failures throw `BoxMineError`.
 
 The live connection follows the design of Hedystia's WebSocket shard (MIT, see `LICENSE`). Guide: https://docs.boxmineworld.com/docs/api/libreria

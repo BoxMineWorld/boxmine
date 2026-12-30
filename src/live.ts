@@ -1,4 +1,4 @@
-// Connection states, timeouts, resume and backoff follow the design of the Hedystia shard (see LICENSE).
+import { backoff, Link } from "./link.js";
 import { BoxMineError } from "./rest.js";
 
 export interface Listener {
@@ -23,12 +23,6 @@ interface Subscription {
   tries: number;
 }
 
-const OPEN_TIMEOUT = 10_000;
-/** The server sends an activity check every 30 s, so a longer silence is a dead connection. */
-const SILENCE_TIMEOUT = 90_000;
-
-const backoff = (tries: number) => Math.min(30_000, 1000 * 2 ** tries * (1 + Math.random() / 2));
-
 /** What the data of a view says when it will never work. */
 const FATAL_MESSAGES: Record<string, number> = { "Access denied": 403, "Server not found": 404 };
 
@@ -42,17 +36,19 @@ function safely(callback: () => void): void {
 }
 
 export class Live {
-  readonly #url: string;
   readonly #token: string;
   readonly #subscriptions = new Set<Subscription>();
-  #socket?: WebSocket;
-  #timer?: ReturnType<typeof setTimeout>;
-  #reconnect?: ReturnType<typeof setTimeout>;
-  #tries = 0;
+  readonly #link: Link;
 
   constructor(baseUrl: string, token: string) {
-    this.#url = `${baseUrl.replace(/^http/, "ws")}/ws`;
     this.#token = token;
+    this.#link = new Link(`${baseUrl}/ws`, {
+      open: () => {
+        for (const subscription of this.#subscriptions) this.#send(subscription);
+      },
+      message: (message) => this.#receive(message),
+      down: () => this.#down(),
+    });
   }
 
   /** Returns a function that stops. `query` is asked again on every (re)subscription. */
@@ -65,8 +61,8 @@ export class Live {
     }
     const subscription = found;
     subscription.listeners.add(listener);
-    if (!this.#socket && !this.#reconnect) {
-      this.#connect();
+    if (this.#link.idle) {
+      this.#link.connect();
     } else if (!subscription.id && !subscription.timer) {
       this.#send(subscription);
     }
@@ -84,7 +80,7 @@ export class Live {
       clearTimeout(subscription.timer);
       this.#each(subscription, (l) => l.onClose?.());
     }
-    this.#shutdown();
+    this.#link.close();
   }
 
   #each(subscription: Subscription, run: (listener: Listener) => void): void {
@@ -93,88 +89,35 @@ export class Live {
     }
   }
 
-  #connect(): void {
-    this.#reconnect = undefined;
-    const socket = new WebSocket(this.#url);
-    this.#socket = socket;
-    this.#arm(socket, OPEN_TIMEOUT);
-    socket.onopen = () => {
-      if (socket !== this.#socket) {
-        return;
-      }
-      this.#arm(socket, SILENCE_TIMEOUT);
-      for (const subscription of this.#subscriptions) {
-        this.#send(subscription);
-      }
-    };
-    socket.onmessage = (event) => {
-      if (socket !== this.#socket) {
-        return;
-      }
-      this.#arm(socket, SILENCE_TIMEOUT);
-      this.#receive(String(event.data));
-    };
-    socket.onclose = () => this.#drop(socket);
-    socket.onerror = () => this.#drop(socket);
-  }
-
-  #arm(socket: WebSocket, ms: number): void {
-    clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => this.#drop(socket), ms);
-  }
-
-  /** The connection is lost: forget it and connect again if somebody still listens. */
-  #drop(socket: WebSocket): void {
-    if (socket !== this.#socket) {
-      return;
-    }
-    this.#shutdown();
+  /** The connection is lost; it comes back if somebody still listens. */
+  #down(): boolean {
     for (const subscription of this.#subscriptions) {
       clearTimeout(subscription.timer);
       subscription.timer = undefined;
       subscription.id = undefined;
       this.#each(subscription, (l) => l.onDown?.());
     }
-    // A listener may have stopped or subscribed again while being told.
-    if (this.#subscriptions.size && !this.#socket && !this.#reconnect) {
-      this.#reconnect = setTimeout(() => this.#connect(), backoff(this.#tries++));
-    }
-  }
-
-  #shutdown(): void {
-    const socket = this.#socket;
-    this.#socket = undefined;
-    clearTimeout(this.#timer);
-    clearTimeout(this.#reconnect);
-    this.#reconnect = undefined;
-    socket?.close();
-  }
-
-  #write(message: object): void {
-    if (this.#socket?.readyState === WebSocket.OPEN) {
-      this.#socket.send(JSON.stringify(message));
-    }
+    return this.#subscriptions.size > 0;
   }
 
   #send(subscription: Subscription): void {
     subscription.timer = undefined;
-    if (this.#socket?.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    subscription.id = crypto.randomUUID();
-    this.#write({
+    const id = crypto.randomUUID();
+    const sent = this.#link.write({
       type: "subscribe",
       path: subscription.path,
       query: subscription.query?.(),
       headers: { Authorization: `Bearer ${this.#token}` },
-      subscriptionId: subscription.id,
+      subscriptionId: id,
     });
+    if (!sent) return;
+    subscription.id = id;
     this.#each(subscription, (l) => l.onOpen?.());
   }
 
   #unsubscribe(subscription: Subscription): void {
     if (subscription.id) {
-      this.#write({
+      this.#link.write({
         type: "unsubscribe",
         path: subscription.path,
         subscriptionId: subscription.id,
@@ -190,8 +133,8 @@ export class Live {
     clearTimeout(subscription.timer);
     this.#unsubscribe(subscription);
     if (!this.#subscriptions.size) {
-      this.#shutdown();
-      this.#tries = 0;
+      this.#link.close();
+      this.#link.settle();
     }
   }
 
@@ -212,15 +155,9 @@ export class Live {
     });
   }
 
-  #receive(text: string): void {
-    let message: any;
-    try {
-      message = JSON.parse(text);
-    } catch {
-      return;
-    }
+  #receive(message: any): void {
     if (message?.type === "activity_check") {
-      this.#write({ type: "activity_check_response", checkId: message.checkId });
+      this.#link.write({ type: "activity_check_response", checkId: message.checkId });
       return;
     }
     const subscription = [...this.#subscriptions].find(
@@ -242,7 +179,7 @@ export class Live {
       this.#fail(subscription, reason, code ?? 500, code !== undefined);
     } else {
       subscription.tries = 0;
-      this.#tries = 0;
+      this.#link.settle();
       this.#each(subscription, (l) => l.onData(data));
     }
   }
