@@ -44,7 +44,7 @@ export class Account {
   }
 
   /** Cambiar la biografía y las redes. Permission: `account.write`. */
-  updateProfile(body?: { bio?: string; socialLinks?: { youtube?: string; instagram?: string; tiktok?: string; x?: string } }): Promise<void> {
+  updateProfile(body?: { bio?: string; birthday?: string; showBirthday?: boolean; socialLinks?: { youtube?: string; instagram?: string; tiktok?: string; x?: string } }): Promise<void> {
     return this.rest.request("PATCH", "/client/account/profile-social", { body });
   }
 
@@ -891,6 +891,16 @@ export class Social {
     return this.rest.request("GET", "/client/social/friends", { query });
   }
 
+  /** Quién te sigue. Permission: `social.read`. */
+  followers(query?: { page?: number; limit?: number }): Promise<{ users: any[]; pagination: { page: number; limit: number; total: number; totalPages: number; hasNext: boolean; hasPrev: boolean } }> {
+    return this.rest.request("GET", "/client/social/friends/followers", { query });
+  }
+
+  /** A quién sigues. Permission: `social.read`. */
+  following(query?: { page?: number; limit?: number }): Promise<{ users: any[]; pagination: { page: number; limit: number; total: number; totalPages: number; hasNext: boolean; hasPrev: boolean } }> {
+    return this.rest.request("GET", "/client/social/friends/following", { query });
+  }
+
   /** Buscar usuarios por nombre. Permission: `social.read`. */
   searchUsers(query: { q: string }): Promise<{ users: any[] }> {
     return this.rest.request("GET", "/client/social/users/search", { query });
@@ -916,9 +926,14 @@ export class Social {
     return this.rest.request("POST", `/client/social/friends/${segment(userId)}/decline`);
   }
 
-  /** Eliminar un amigo. Permission: `social.write`. */
+  /** Dejar de seguir. Permission: `social.write`. */
   removeFriend(userId: string): Promise<void> {
     return this.rest.request("DELETE", `/client/social/friends/${segment(userId)}`);
+  }
+
+  /** Quitar a un seguidor. Permission: `social.write`. */
+  removeFollower(userId: string): Promise<void> {
+    return this.rest.request("DELETE", `/client/social/friends/${segment(userId)}/follower`);
   }
 
   /** Listar conversaciones. Permission: `social.read`. */
