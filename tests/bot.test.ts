@@ -87,7 +87,37 @@ describe("bot", () => {
     expect(errors).toEqual([expect.stringContaining("/canci\u00f3n was not registered")]);
   });
 
-  test("without commands of its own it leaves the ones of its page alone", async () => {
+  test("each command says how it is called, and the bot has a default", async () => {
+    setup();
+    bot.stop();
+    bot = new Bot({ token: "bmb_token", baseUrl: api.url, prefix: "#" });
+    const seen: string[] = [];
+    bot.command("ola", (ctx) => void seen.push(`${ctx.prefix}|${ctx.args.join(" ")}`));
+    bot.command("menu", { description: "All of them", prefix: ["/", ""] }, (ctx) => {
+      seen.push(ctx.prefix);
+    });
+    expect(bot.commands).toEqual([
+      { name: "ola", prefix: ["#"] },
+      { name: "menu", description: "All of them", prefix: ["/", ""] },
+    ]);
+    await bot.start();
+    expect(api.said("identify")[0]).toMatchObject({
+      prefixes: ["#"],
+      commands: [{ name: "ola" }, { name: "menu", prefixes: ["/", ""] }],
+    });
+    expect(api.said("identify")[0].commands[0]).not.toHaveProperty("prefixes");
+    const typed = event(101, "prefix", "ola");
+    Object.assign(typed.event.payload, { prefix: "#" });
+    api.push(typed);
+    const word = event(102, "prefix", "menu");
+    Object.assign(word.event.payload, { prefix: "" });
+    api.push(word);
+    api.push(event(103, "slash", "menu"));
+    await until(() => seen.length === 3);
+    expect(seen).toEqual(["#|hi there", "", "/"]);
+  });
+
+  test("without commands of its own it leaves the ones it had alone", async () => {
     setup();
     bot.on("command", () => {});
     await bot.start();

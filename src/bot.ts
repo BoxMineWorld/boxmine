@@ -4,7 +4,17 @@ import { BoxMineError, Rest, type RestOptions, segment } from "./rest.js";
 export interface BotOptions extends Omit<RestOptions, "token"> {
   /** Bot token (`bmb_...`). */
   token: string;
+  /** For the commands without their own. By default `/` and `!`. */
+  prefix?: Prefix;
 }
+
+/**
+ * What people write right before the name of a command: `/` (it is in the list of the chat), up to 3 of
+ * `! # $ % & * + - . = ? ~ ^ | ; >`, or `""` for the word alone. Several in a list, up to 5.
+ *
+ * `""` needs the permission `commands.plain`: the bot asks for it by itself, and each group decides.
+ */
+export type Prefix = string | string[];
 
 export interface Embed {
   title?: string;
@@ -52,7 +62,7 @@ export interface BotProfile {
     prefix: string;
     visibility: "private" | "public";
     permissions: string[];
-    commands: ({ name: string } & CommandDefinition)[];
+    commands: ({ name: string; prefixes?: string[] } & Omit<CommandDefinition, "prefix">)[];
     verified: boolean;
   };
   application: { id: string; name: string };
@@ -87,12 +97,14 @@ export interface CommandOption {
   required?: boolean;
 }
 
-/** What people see of a command when they write `/`. */
+/** What people see of a command, and how they call it. */
 export interface CommandDefinition {
   /** Up to 100 characters. */
   description?: string;
   /** Up to 10, in the order they are written. */
   options?: CommandOption[];
+  /** By default, the one of the bot. */
+  prefix?: Prefix;
 }
 
 /** A command somebody sent to the bot. */
@@ -100,7 +112,9 @@ export interface CommandContext {
   id: string;
   type: "slash" | "prefix";
   command: string;
-  /** Options of a slash command; `{}` for a prefix one. */
+  /** What was written before the name: `/`, `#`... or `""` for the word alone. */
+  prefix: string;
+  /** Values of its options. Without `/` people write freely: `{}` when the text does not fit them. */
   options: Record<string, any>;
   /** Words of a prefix command; `[]` for a slash one. */
   args: string[];
@@ -166,6 +180,7 @@ export class Bot {
   readonly #rest: Rest;
   readonly #token: string;
   readonly #timeout: number;
+  readonly #prefix?: string[];
   readonly #commands = new Map<string, { definition: CommandDefinition; handler: Handler }>();
   readonly #asked = new Map<string, Asked>();
   readonly #listeners: { [E in keyof BotEvents]?: BotEvents[E][] } = {};
@@ -175,10 +190,20 @@ export class Bot {
   /** Ends the current run; present between start() and stop(). */
   #halt?: (reason: Error) => void;
 
-  constructor({ token, baseUrl, timeout }: BotOptions) {
+  constructor({ token, baseUrl, timeout, prefix }: BotOptions) {
     this.#rest = new Rest({ token, baseUrl, timeout });
     this.#token = token;
     this.#timeout = timeout ?? 15_000;
+    if (prefix !== undefined) this.#prefix = [prefix].flat();
+  }
+
+  /** The commands with a handler, to write a menu: only the ones with `/` have a list in the chat. */
+  get commands(): (Omit<CommandDefinition, "prefix"> & { name: string; prefix: string[] })[] {
+    return [...this.#commands].map(([name, { definition }]) => ({
+      ...definition,
+      name,
+      prefix: [definition.prefix ?? this.#prefix ?? ["/", "!"]].flat(),
+    }));
   }
 
   /** The commands are registered in BoxMine each time the bot connects. */
@@ -221,13 +246,14 @@ export class Bot {
     halt?.(new Error("The bot was stopped"));
   }
 
-  /** What the API can show; the rest only answers with the prefix, if the bot has them in its page. */
+  /** What the API accepts; the rest is told as an error. */
   #definitions() {
     if (!this.#commands.size) return undefined;
     const valid = [...this.#commands].filter(([name]) => COMMAND_NAME.test(name));
     return valid.map(([name, { definition }]) => ({
       name,
       description: definition.description,
+      prefixes: definition.prefix === undefined ? undefined : [definition.prefix].flat(),
       options: definition.options?.map((o) => ({
         ...o,
         type: o.type ?? "string",
@@ -267,7 +293,8 @@ export class Bot {
       const link = new Link(`${this.#rest.baseUrl}/bot/v1/gateway`, {
         open: () => {
           const commands = this.#definitions();
-          link.write({ op: "identify", token: this.#token, after: last, commands });
+          const prefixes = commands && this.#prefix;
+          link.write({ op: "identify", token: this.#token, after: last, commands, prefixes });
           beat = setInterval(() => {
             link.write({ type: "activity_check_response", checkId: "beat" });
           }, BEAT_MS);
@@ -385,6 +412,7 @@ export class Bot {
       id: event.id,
       type: event.type,
       command: event.command,
+      prefix: event.payload?.prefix ?? (event.type === "slash" ? "/" : ""),
       options: event.payload?.options ?? {},
       args: event.payload?.args ?? [],
       content: event.payload?.content ?? "",

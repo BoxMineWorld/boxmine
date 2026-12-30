@@ -78,7 +78,24 @@ bot.on("reconnect", () => console.log("Conectado otra vez"));
 await bot.start();
 ```
 
-Los tipos de opción son `string`, `integer`, `boolean` y `user`; con `required: true` la opción es obligatoria. Mientras un comando se ejecuta, la gente ve que el bot trabaja en él hasta que responde con `ctx.reply`.
+Los tipos de opción son `string`, `integer`, `boolean` y `user`; con `required: true` la opción es obligatoria. 
+
+Cada comando dice con qué se llama. Sin decir nada, con `/` y `!`:
+
+```js
+const bot = new Bot({ token, prefix: ["/", "!"] }); // el de los comandos que no dicen otro
+
+bot.command("ola", { prefix: "#" }, (ctx) => ctx.reply("¡Ola!")); // #ola
+bot.command("olita", { prefix: ["!", "."] }, (ctx) => ctx.reply("~")); // !olita y .olita
+bot.command("buenas", { prefix: "" }, (ctx) => ctx.reply("¡Buenas!")); // la palabra sola
+bot.command("menu", { description: "Todo lo que hago" }, (ctx) =>
+  ctx.reply(bot.commands.map((c) => `${c.prefix[0]}${c.name}  ${c.description ?? ""}`).join("\n")),
+);
+```
+
+Solo los de `/` salen en la lista del chat, así que ofrece un comando de menú para los demás. `""` pide el permiso `commands.plain`: cada grupo decide si lo concede. `ctx.prefix` dice con qué lo llamaron.
+
+Mientras un comando se ejecuta, la gente ve que el bot trabaja en él hasta que responde con `ctx.reply`.
 
 Tras un corte, el bot recibe los comandos que se perdió, una sola vez. Los anteriores al arranque se ignoran. Además: `bot.me()`, `bot.groups()`, `bot.members(groupId)`, `bot.send(groupId, mensaje)`, `bot.deleteMessage(groupId, messageId)` y `bot.stop()`.
 
@@ -110,7 +127,7 @@ Official library of the BoxMine World API. Zero dependencies; Node.js 22.12+, Bu
 
 - `new BoxMine({ apiKey })`: every route of the client API as `resource.method`, plus live `servers.console`, `servers.stats` and `servers.lines`.
 - `new Bot({ token })`: chat bots with `command()`, `on()`, `start()` and `stop()`. Only the bot token is needed, no API key. The bot uses one two-way WebSocket (`/bot/v1/gateway`) for everything: commands arrive and answers go out through it. If it is cut, it reconnects by itself and loses no command; if there is no connection, answers go by HTTP. Nothing to configure. Commands are registered by themselves when the bot connects; nobody copies JSON to the bot's page.
-- Commands: `bot.command("ping", (ctx) => ctx.reply("pong"))` and `bot.command("roll", { description: "Roll a die", options: [{ name: "caras", type: "integer", description: "How many sides" }] }, async (ctx) => { ... ctx.options.caras ... })`. Option types: `string`, `integer`, `boolean`, `user`; `required: true` makes an option required. While a command runs, people see that the bot is working on it until `ctx.reply`.
+- Commands: `bot.command("ping", (ctx) => ctx.reply("pong"))` and `bot.command("roll", { description: "Roll a die", options: [{ name: "caras", type: "integer", description: "How many sides" }] }, async (ctx) => { ... ctx.options.caras ... })`. Option types: `string`, `integer`, `boolean`, `user`; `required: true` makes an option required. Each command says how it is called with `prefix`: `/` (listed in the chat), up to 3 signs like `#` or `!`, `""` for the word alone (each group has to grant `commands.plain`), or a list of them; `new Bot({ prefix })` is the default and `/` plus `!` without it. `ctx.prefix` is the one used and `bot.commands` lists them, for a menu. While a command runs, people see that the bot is working on it until `ctx.reply`.
 - `on()` listens to `ready`, `command`, `error`, `disconnect` and `reconnect`.
 - Failures throw `BoxMineError`.
 

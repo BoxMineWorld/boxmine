@@ -1,6 +1,6 @@
 {
   "name": "boxmine",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Official library of the BoxMine World API: your account, servers, MVPS and chat bots",
   "type": "module",
   "main": "./dist/index.js",
