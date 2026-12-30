@@ -157,5 +157,5 @@ test("every operation of openapi.json has a method that calls its method and pat
     }
   }
   expect(count).toBe(Object.keys(names).length);
-  expect(count).toBe(194);
+  expect(count).toBe(197);
 });
