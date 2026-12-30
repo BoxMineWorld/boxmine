@@ -1,5 +1,5 @@
-import { Live } from "./live.js";
-import { Rest, type RestOptions, segment } from "./rest.js";
+import { Link } from "./link.js";
+import { BoxMineError, Rest, type RestOptions, segment } from "./rest.js";
 
 export interface BotOptions extends Omit<RestOptions, "token"> {
   /** Bot token (`bmb_...`). */
@@ -52,7 +52,7 @@ export interface BotProfile {
     prefix: string;
     visibility: "private" | "public";
     permissions: string[];
-    commands: any[];
+    commands: ({ name: string } & CommandDefinition)[];
     verified: boolean;
   };
   application: { id: string; name: string };
@@ -78,6 +78,23 @@ export interface BotMember {
   role: string;
 }
 
+export interface CommandOption {
+  /** `a-z 0-9 _ -`, up to 32. */
+  name: string;
+  description?: string;
+  /** `user` is the id of a person. Defaults to `string`; the last one takes the rest of the line. */
+  type?: "string" | "integer" | "boolean" | "user";
+  required?: boolean;
+}
+
+/** What people see of a command when they write `/`. */
+export interface CommandDefinition {
+  /** Up to 100 characters. */
+  description?: string;
+  /** Up to 10, in the order they are written. */
+  options?: CommandOption[];
+}
+
 /** A command somebody sent to the bot. */
 export interface CommandContext {
   id: string;
@@ -91,7 +108,7 @@ export interface CommandContext {
   user: { id: string; name: string };
   group: { id: string; name: string };
   createdAt: string;
-  /** Answers in the group of the command. */
+  /** Answers the command; later calls send more messages to its group. */
   reply(message: Message): Promise<SentMessage>;
 }
 
@@ -104,7 +121,36 @@ function base64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function bodyOf(message: Message) {
+  const { image, ...rest } = typeof message === "string" ? { content: message } : message;
+  return {
+    ...rest,
+    image: image instanceof Uint8Array ? base64(image) : image,
+    // The same nonce on every attempt: the API does not post it twice.
+    nonce: crypto.randomUUID(),
+  };
+}
+
+const gatewayError = (message: string, code: number) =>
+  new BoxMineError(message, { code, method: "GATEWAY", path: "/bot/v1/gateway" });
+/** Code 0: nobody knows whether it arrived. */
+const lost = () => gatewayError("Connection lost", 0);
+
 type Handler = (context: CommandContext) => unknown;
+
+/** What the bot asks through its connection, waiting for the answer. */
+interface Asked {
+  resolve(response: any): void;
+  reject(error: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** The API closes a connection that is silent for a minute. */
+const BEAT_MS = 20_000;
+/** People see the bot working for 15 seconds after each notice. */
+const THINKING_MS = 10_000;
+const FIRST_TRIES = 3;
+const COMMAND_NAME = /^[a-z0-9_-]{1,32}$/;
 
 export interface BotEvents {
   ready: (me: BotProfile) => unknown;
@@ -118,20 +164,33 @@ export interface BotEvents {
 /** A chat bot. It receives commands live and answers them. */
 export class Bot {
   readonly #rest: Rest;
-  readonly #live: Live;
-  readonly #commands = new Map<string, Handler>();
+  readonly #token: string;
+  readonly #timeout: number;
+  readonly #commands = new Map<string, { definition: CommandDefinition; handler: Handler }>();
+  readonly #asked = new Map<string, Asked>();
   readonly #listeners: { [E in keyof BotEvents]?: BotEvents[E][] } = {};
+  #link?: Link;
+  #listening = false;
   #starting?: Promise<void>;
   /** Ends the current run; present between start() and stop(). */
   #halt?: (reason: Error) => void;
 
   constructor({ token, baseUrl, timeout }: BotOptions) {
     this.#rest = new Rest({ token, baseUrl, timeout });
-    this.#live = new Live(this.#rest.baseUrl, token);
+    this.#token = token;
+    this.#timeout = timeout ?? 15_000;
   }
 
-  command(name: string, handler: Handler): this {
-    this.#commands.set(name, handler);
+  /** The commands are registered in BoxMine each time the bot connects. */
+  command(name: string, handler: Handler): this;
+  command(name: string, definition: CommandDefinition, handler: Handler): this;
+  command(name: string, definition: CommandDefinition | Handler, handler?: Handler): this {
+    this.#commands.set(
+      name,
+      typeof definition === "function"
+        ? { definition: {}, handler: definition }
+        : { definition, handler: handler as Handler },
+    );
     return this;
   }
 
@@ -162,69 +221,135 @@ export class Bot {
     halt?.(new Error("The bot was stopped"));
   }
 
-  async #run(): Promise<void> {
-    let stopped: Error | undefined;
-    this.#halt = (reason) => {
-      stopped = reason;
-    };
-    const me = await this.me();
-    if (stopped) {
-      throw stopped;
-    }
-    await new Promise<void>((resolve, reject) => {
+  /** What the API can show; the rest only answers with the prefix, if the bot has them in its page. */
+  #definitions() {
+    if (!this.#commands.size) return undefined;
+    const valid = [...this.#commands].filter(([name]) => COMMAND_NAME.test(name));
+    return valid.map(([name, { definition }]) => ({
+      name,
+      description: definition.description,
+      options: definition.options?.map((o) => ({
+        ...o,
+        type: o.type ?? "string",
+        description: o.description || o.name,
+      })),
+    }));
+  }
+
+  #run(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       let last: string | undefined;
-      let listening = false;
       let started = false;
+      let failed = 0;
+      let beat: ReturnType<typeof setInterval> | undefined;
       const down = () => {
-        if (listening) {
-          listening = false;
+        clearInterval(beat);
+        for (const [id, { reject, timer }] of this.#asked) {
+          clearTimeout(timer);
+          this.#asked.delete(id);
+          reject(lost());
+        }
+        if (this.#listening) {
+          this.#listening = false;
           this.#emit("disconnect");
         }
       };
-      const stop = this.#live.subscribe(
-        "/bot/v1/live",
-        {
-          onData: (data) => {
-            if (data?.type === "ready") {
-              last ??= data.cursor;
-              listening = true;
-              if (started) {
-                this.#emit("reconnect");
-              } else {
-                started = true;
-                resolve();
-                this.#emit("ready", me);
-              }
-            } else if (data?.type === "event" && (!last || data.event.id > last)) {
-              // uuid v7: ids sort by time.
-              last = data.event.id;
-              this.#dispatch(data.event);
-            }
-          },
-          onDown: down,
-          onError: (error, ended) => {
-            if (!ended) {
-              // A token change or the API ending the view: only worth a new subscription.
-              if (error.message !== "Stream closed") this.#emit("error", error);
+      /** It will not work again by itself. */
+      const end = (error: Error) => {
+        link.close();
+        this.#link = undefined;
+        this.#halt = undefined;
+        this.#starting = undefined;
+        down();
+        if (started) this.#emit("error", error);
+        else reject(error);
+      };
+      const link = new Link(`${this.#rest.baseUrl}/bot/v1/gateway`, {
+        open: () => {
+          const commands = this.#definitions();
+          link.write({ op: "identify", token: this.#token, after: last, commands });
+          beat = setInterval(() => {
+            link.write({ type: "activity_check_response", checkId: "beat" });
+          }, BEAT_MS);
+        },
+        message: (message) => {
+          if (message?.op === "ready") {
+            last ??= message.cursor;
+            failed = 0;
+            link.settle();
+            this.#listening = true;
+            if (message.commandsError) this.#emit("error", new Error(message.commandsError));
+            if (started) {
+              this.#emit("reconnect");
               return;
             }
-            this.#halt = undefined;
-            this.#starting = undefined;
-            if (started) {
-              this.#emit("error", error);
-              down();
-            } else {
-              reject(error);
+            started = true;
+            resolve();
+            for (const name of this.#commands.keys()) {
+              if (!COMMAND_NAME.test(name)) {
+                const reason = "use a-z 0-9 _ - and up to 32 characters";
+                this.#emit("error", new Error(`/${name} was not registered: ${reason}`));
+              }
             }
-          },
+            this.#emit("ready", message.me);
+          } else if (message?.op === "event" && (!last || message.event.id > last)) {
+            // uuid v7: ids sort by time.
+            last = message.event.id;
+            this.#dispatch(message.event);
+          } else if (message?.op === "result") {
+            this.#answered(message);
+          } else if (message?.op === "closed" && [401, 403].includes(message.code)) {
+            end(gatewayError(message.message, message.code));
+          }
         },
-        () => (last ? { after: last } : undefined),
-      );
+        down: () => {
+          down();
+          if (started || ++failed < FIRST_TRIES) return true;
+          end(gatewayError("Could not connect", 0));
+          return false;
+        },
+      });
+      this.#link = link;
       this.#halt = (reason) => {
-        stop();
+        link.close();
+        this.#link = undefined;
+        down();
         reject(reason);
       };
+      link.connect();
     });
+  }
+
+  #answered({ id, code, message, response }: any): void {
+    const asked = this.#asked.get(id);
+    if (!asked) return;
+    clearTimeout(asked.timer);
+    this.#asked.delete(id);
+    if (code >= 200 && code < 300) asked.resolve(response);
+    else asked.reject(gatewayError(message ?? `Request failed (${code})`, code));
+  }
+
+  /** Through the connection of the bot; with the API when there is none, or it does not answer. */
+  async #ask(request: object, method: string, path: string, body?: object): Promise<any> {
+    try {
+      return await new Promise((resolve, reject) => {
+        const id = crypto.randomUUID();
+        if (!this.#listening || !this.#link?.write({ ...request, message: body, id })) {
+          reject(lost());
+          return;
+        }
+        const timer = setTimeout(() => {
+          this.#asked.delete(id);
+          reject(lost());
+        }, this.#timeout);
+        this.#asked.set(id, { resolve, reject, timer });
+      });
+    } catch (error) {
+      // A 429 was not processed; the API says how long to wait. The nonce keeps the rest from being sent twice.
+      const { code } = error as BoxMineError;
+      if (code !== 0 && code !== 429) throw error;
+      return this.#rest.request(method, path, { body, retry: true });
+    }
   }
 
   me(): Promise<BotProfile> {
@@ -244,24 +369,14 @@ export class Bot {
   }
 
   async send(groupId: string, message: Message): Promise<SentMessage> {
-    return this.#post(`/bot/v1/groups/${segment(groupId)}/messages`, message);
+    const path = `/bot/v1/groups/${segment(groupId)}/messages`;
+    return this.#ask({ op: "send", groupId }, "POST", path, bodyOf(message));
   }
 
   /** Deletes a message the bot sent. */
   async deleteMessage(groupId: string, messageId: string): Promise<void> {
     const path = `/bot/v1/groups/${segment(groupId)}/messages/${segment(messageId)}`;
-    await this.#rest.request("DELETE", path);
-  }
-
-  #post(path: string, message: Message): Promise<SentMessage> {
-    const { image, ...rest } = typeof message === "string" ? { content: message } : message;
-    const body = {
-      ...rest,
-      image: image instanceof Uint8Array ? base64(image) : image,
-      // The same nonce on every attempt: the API does not post it twice.
-      nonce: crypto.randomUUID(),
-    };
-    return this.#rest.request("POST", path, { body, retry: true });
+    await this.#ask({ op: "delete", groupId, messageId }, "DELETE", path);
   }
 
   async #dispatch(event: any): Promise<void> {
@@ -277,28 +392,34 @@ export class Bot {
       group: { id: event.groupId, name: event.group },
       createdAt: event.createdAt,
       reply: async (message) => {
-        if (!event.interactionId || answered) {
+        if (answered) {
           return this.send(event.groupId, message);
         }
         answered = true;
         try {
-          const path = `/bot/v1/interactions/${segment(event.interactionId)}/respond`;
-          return await this.#post(path, message);
+          const path = `/bot/v1/interactions/${segment(event.id)}/respond`;
+          return await this.#ask({ op: "reply", eventId: event.id }, "POST", path, bodyOf(message));
         } catch (error) {
           answered = false;
           throw error;
         }
       },
     };
+    // The group already sees that the bot has it: this is for the ones that take longer.
+    const working = setInterval(() => {
+      if (!answered) this.#link?.write({ op: "thinking", eventId: event.id });
+    }, THINKING_MS);
     try {
       const own = this.#commands.get(context.command);
       if (own) {
-        await own(context);
+        await own.handler(context);
       } else {
         for (const listener of this.#listeners.command ?? []) await listener(context);
       }
     } catch (error) {
       this.#emit("error", error, context);
+    } finally {
+      clearInterval(working);
     }
   }
 

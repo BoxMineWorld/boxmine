@@ -5,6 +5,8 @@ export type {
   BotOptions,
   BotProfile,
   CommandContext,
+  CommandDefinition,
+  CommandOption,
   Embed,
   Message,
   SentMessage,

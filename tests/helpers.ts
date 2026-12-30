@@ -6,11 +6,12 @@ export function fakeApi(handle: Handle = () => ok()) {
   const sockets = new Set<any>();
   let connections = 0;
   let onSubscribe: (frame: any, send: (data: object) => void) => void = () => {};
+  let onBot: (frame: any, send: (data: object) => void) => void = () => {};
   const server = Bun.serve({
     port: 0,
     fetch(request, server) {
       const url = new URL(request.url);
-      if (url.pathname === "/ws") {
+      if (url.pathname === "/ws" || url.pathname === "/bot/v1/gateway") {
         return server.upgrade(request, { data: undefined })
           ? undefined
           : new Response(null, { status: 400 });
@@ -28,6 +29,7 @@ export function fakeApi(handle: Handle = () => ok()) {
       message(ws, raw) {
         const frame = JSON.parse(String(raw));
         frames.push(frame);
+        if (frame.op) onBot(frame, (message) => ws.send(JSON.stringify(message)));
         if (frame.type === "subscribe") {
           const { path, subscriptionId } = frame;
           onSubscribe(frame, (message) =>
@@ -44,6 +46,11 @@ export function fakeApi(handle: Handle = () => ok()) {
     connections: () => connections,
     onSubscribe(callback: typeof onSubscribe) {
       onSubscribe = callback;
+    },
+    /** What a bot says through its connection. */
+    said: (op: string) => frames.filter((f) => f.op === op),
+    onBot(callback: typeof onBot) {
+      onBot = callback;
     },
     push(message: object) {
       for (const ws of sockets) ws.send(JSON.stringify(message));
